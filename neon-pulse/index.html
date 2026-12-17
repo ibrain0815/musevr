@@ -144,11 +144,11 @@
 <section id="card">
   <div class="genre">RHYTHM SLASH · WEBXR</div>
   <h1>네온 펄스</h1>
-  <p class="tagline" id="tagline">비트에 맞춰 날아오는 큐브를<br>양손 세이버로 베어내세요.</p>
+  <p class="tagline" id="tagline">왼손은 시안 블록만, 오른손은 핑크 블록만<br>같은 색상끼리 베어내세요.</p>
   <div class="how" id="how">
-    <div><b class="cyan">왼손</b><span>시안 큐브는<br>왼쪽 세이버로</span></div>
-    <div><b class="pink">오른손</b><span>핑크 큐브는<br>오른쪽 세이버로</span></div>
-    <div><b>콤보</b><span>놓치지 않고<br>이어 베면 보너스</span></div>
+    <div><b class="cyan">왼손</b><span>시안 블록만<br>제거할 수 있어요</span></div>
+    <div><b class="pink">오른손</b><span>핑크 블록만<br>제거할 수 있어요</span></div>
+    <div><b>반대 색상</b><span>반대 손으로 베면<br>사라지지 않아요</span></div>
   </div>
   <div id="result">
     <div class="big" id="finalScore">0</div>
@@ -163,7 +163,7 @@
 
 <div id="bottom">
   <button class="mini" id="pauseBtn" style="display:none">일시정지</button>
-  <div id="hint">2D에서는 마우스·손가락을 휘둘러 베세요 · VR에서는 컨트롤러를 휘두르세요</div>
+  <div id="hint">2D: 화면 왼쪽은 시안 왼손, 오른쪽은 핑크 오른손 · 터치는 두 손가락으로 동시에 베세요</div>
   <button class="mini" id="soundBtn">소리 켜짐</button>
 </div>
 
@@ -198,9 +198,9 @@
       var side = lane < 2 ? 0 : 1;               // 0 cyan/left, 1 pink/right
       if (beat >= 40 && beat % 6 === 2) side = 1 - side;  // cross-over notes late
       notes.push({ beat: beat, lane: lane, side: side, hitTime: beat * BEAT });
-      if (beat % 16 === 0) {                     // double: both hands
+      if (beat >= 16 && beat % 8 === 0) {        // pair: one block for each hand
         var lane2 = lane < 2 ? lane + 2 : lane - 2;
-        notes.push({ beat: beat, lane: lane2, side: lane2 < 2 ? 0 : 1, hitTime: beat * BEAT });
+        notes.push({ beat: beat, lane: lane2, side: 1 - side, hitTime: beat * BEAT });
       }
     }
     return notes;
@@ -331,19 +331,22 @@
     group.add(handle);
     var emitter = new THREE.Mesh(
       new THREE.CylinderGeometry(0.03, 0.03, 0.05, 14),
-      new THREE.MeshStandardMaterial({ color: 0x9aa3c7, roughness: 0.25, metalness: 1 })
+      new THREE.MeshStandardMaterial({
+        color: 0x2a2f4a, emissive: color, emissiveIntensity: 0.9,
+        roughness: 0.25, metalness: 0.8
+      })
     );
     emitter.rotation.x = Math.PI / 2; emitter.position.z = -0.12;
     group.add(emitter);
-    var bladeMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    var bladeMat = new THREE.MeshBasicMaterial({ color: color === CYAN ? 0xcffafe : 0xfce7f3 });
     var blade = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1.05, 12), bladeMat);
     blade.rotation.x = Math.PI / 2; blade.position.z = -0.67;
     group.add(blade);
     var glowMat = new THREE.MeshBasicMaterial({
-      color: color, transparent: true, opacity: 0.34,
+      color: color, transparent: true, opacity: 0.48,
       blending: THREE.AdditiveBlending, depthWrite: false
     });
-    var glow = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1.05, 12), glowMat);
+    var glow = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.054, 1.05, 12), glowMat);
     glow.rotation.x = Math.PI / 2; glow.position.z = -0.67; glow.renderOrder = 5;
     group.add(glow);
     var tipLight = new THREE.PointLight(color, 4, 3.2);
@@ -352,24 +355,79 @@
     return group;
   }
   var saberL = makeSaber(CYAN), saberR = makeSaber(PINK);
-  var saber2D = makeSaber(0xe879f9);
-  saber2D.position.set(0.34, 0.85, -1.7);
-  saber2D.rotation.z = -0.5;
-  scene.add(saber2D);
+  var saber2DL = makeSaber(CYAN), saber2DR = makeSaber(PINK);
+  saber2DL.position.set(-0.58, 0.68, -1.7);
+  saber2DR.position.set(0.58, 0.68, -1.7);
+  scene.add(saber2DL);
+  scene.add(saber2DR);
 
   var controllers = [];
-  [saberL, saberR].forEach(function (saber, i) {
-    var ctrl = renderer.xr.getController(i);
+  var vrHands = [
+    { saber: saberL, side: 0, connected: false },
+    { saber: saberR, side: 1, connected: false }
+  ];
+  function attachVrSaber(ctrl, side) {
+    var saber = side === 0 ? saberL : saberR;
+    controllers.forEach(function (other) {
+      if (other !== ctrl && other.userData.saber === saber) {
+        other.userData.saber = null;
+        other.userData.side = null;
+      }
+    });
+    if (ctrl.userData.saber && ctrl.userData.saber !== saber) {
+      ctrl.remove(ctrl.userData.saber);
+      ctrl.userData.saber.visible = false;
+    }
+    if (saber.parent && saber.parent !== ctrl) saber.parent.remove(saber);
     ctrl.add(saber);
-    saber.visible = false;
-    ctrl.addEventListener("connected", function () { saber.visible = true; });
-    ctrl.addEventListener("disconnected", function () { saber.visible = false; });
+    ctrl.userData.saber = saber;
+    ctrl.userData.side = side;
+    saber.visible = true;
+    saber.userData.prevTip.set(0, 0, 0);
+    saber.userData.speed = 0;
+    vrHands[side] = { saber: saber, side: side, connected: true };
+  }
+  [0, 1].forEach(function (i) {
+    var ctrl = renderer.xr.getController(i);
+    var fallbackSaber = i === 0 ? saberL : saberR;
+    ctrl.add(fallbackSaber);
+    fallbackSaber.visible = false;
+    ctrl.userData.saber = fallbackSaber;
+    ctrl.userData.side = i;
+    ctrl.userData.inputSource = null;
+    controllers.push(ctrl);
+    ctrl.addEventListener("connected", function (event) {
+      var handedness = event.data && event.data.handedness;
+      var side = handedness === "right" ? 1 : handedness === "left" ? 0 : i;
+      ctrl.userData.inputSource = event.data || null;
+      attachVrSaber(ctrl, side);
+    });
+    ctrl.addEventListener("disconnected", function () {
+      var side = ctrl.userData.side;
+      if (typeof side === "number" && vrHands[side] && vrHands[side].saber === ctrl.userData.saber) {
+        vrHands[side].connected = false;
+      }
+      if (ctrl.userData.saber) ctrl.userData.saber.visible = false;
+      ctrl.userData.inputSource = null;
+    });
     ctrl.addEventListener("selectstart", function () {
       if (state === "menu" || state === "finished") startGame();
     });
     rig.add(ctrl);
-    controllers.push(ctrl);
   });
+  function pulseHand(side, intensity, duration) {
+    for (var i = 0; i < controllers.length; i++) {
+      var ctrl = controllers[i];
+      if (ctrl.userData.side !== side || !ctrl.userData.inputSource) continue;
+      var gamepad = ctrl.userData.inputSource.gamepad;
+      try {
+        if (gamepad && gamepad.hapticActuators && gamepad.hapticActuators[0]) {
+          gamepad.hapticActuators[0].pulse(intensity, duration);
+        }
+      } catch (e) { /* haptics are optional */ }
+      break;
+    }
+  }
 
   var _a = new THREE.Vector3(), _b = new THREE.Vector3(), _p = new THREE.Vector3(), _ab = new THREE.Vector3();
   function saberSegment(saber) {
@@ -386,7 +444,11 @@
   function updateSaberSpeed(saber, dt) {
     var seg = saberSegment(saber);
     var tip = seg[1];
-    if (dt > 0) saber.userData.speed = tip.distanceTo(saber.userData.prevTip) / dt;
+    if (saber.userData.prevTip.lengthSq() === 0) {
+      saber.userData.speed = 0;
+    } else if (dt > 0) {
+      saber.userData.speed = tip.distanceTo(saber.userData.prevTip) / dt;
+    }
     saber.userData.prevTip.copy(tip);
   }
 
@@ -559,6 +621,17 @@
     g.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
     o.connect(g); g.connect(master); o.start(t); o.stop(t + 0.22);
   }
+  function wrongSound() {
+    if (!audioCtx || !soundOn) return;
+    var t = audioCtx.currentTime;
+    var o = audioCtx.createOscillator(); o.type = "square";
+    o.frequency.setValueAtTime(150, t);
+    o.frequency.exponentialRampToValueAtTime(92, t + 0.1);
+    var g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.1, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+    o.connect(g); g.connect(master); o.start(t); o.stop(t + 0.14);
+  }
   function scheduleMusic(songTime) {
     if (!audioCtx) return;
     while (nextBeat * BEAT < songTime + 0.18 && nextBeat <= 74) {
@@ -580,6 +653,7 @@
   var state = "menu";   // menu | playing | paused | finished
   var score = 0, combo = 0, maxCombo = 0, hits = 0, misses = 0, perfects = 0;
   var spawnIdx = 0, fallbackStart = 0;
+  var lastWrongAt = 0, wrongPanelTimer = null;
 
   var scoreVal = document.getElementById("scoreVal");
   var comboVal = document.getElementById("comboVal");
@@ -610,7 +684,7 @@
     } else if (state === "finished") {
       drawPanel(score.toLocaleString("ko-KR") + "점", "최대 " + maxCombo + " 콤보", "트리거를 눌러 다시 하기");
     } else {
-      drawPanel("네온 펄스", "시안=왼손 · 핑크=오른손", "트리거를 눌러 시작");
+      drawPanel("네온 펄스", "왼손=시안만 · 오른손=핑크만", "트리거를 눌러 시작");
     }
   }
 
@@ -618,7 +692,7 @@
     ensureAudio();
     clearNotes();
     score = 0; combo = 0; maxCombo = 0; hits = 0; misses = 0; perfects = 0;
-    spawnIdx = 0; nextBeat = 0;
+    spawnIdx = 0; nextBeat = 0; lastWrongAt = 0;
     state = "playing";
     if (audioCtx) {
       if (audioCtx.state === "suspended") audioCtx.resume();
@@ -666,6 +740,7 @@
     score += (perfect ? 150 : 100) + Math.min(combo, 40) * 2;
     burst(note.mesh.position.clone(), note.data.side === 0 ? CYAN : PINK);
     slashSound(perfect);
+    pulseHand(note.data.side, 0.55, 45);
     showJudge(perfect ? "PERFECT" : "GREAT", perfect ? "#fde68a" : (note.data.side === 0 ? "#67e8f9" : "#f9a8d4"));
     comboVal.classList.remove("pop"); void comboVal.offsetWidth; comboVal.classList.add("pop");
     refreshHud(); updatePanel();
@@ -678,28 +753,102 @@
     showJudge("MISS", "#94a3b8");
     refreshHud(); updatePanel();
   }
+  function wrongHand(note, wrongSide) {
+    var now = performance.now();
+    if (now - lastWrongAt < 650) return;
+    lastWrongAt = now;
+    wrongSound();
+    pulseHand(wrongSide, 0.25, 70);
+    if (note.data.side === 0) {
+      showJudge("왼손으로!", "#67e8f9");
+    } else {
+      showJudge("오른손으로!", "#f9a8d4");
+    }
+    if (renderer.xr.isPresenting) {
+      drawPanel(
+        note.data.side === 0 ? "시안 블록" : "핑크 블록",
+        note.data.side === 0 ? "왼손으로 베세요" : "오른손으로 베세요",
+        "반대 손으로는 제거되지 않아요"
+      );
+      if (wrongPanelTimer) clearTimeout(wrongPanelTimer);
+      wrongPanelTimer = setTimeout(updatePanel, 750);
+    }
+  }
 
-  /* ── 2D pointer saber ───────────────────────────── */
-  var pointer = { x: 0.34, y: 0.85, active: false, lastMove: 0 };
+  /* ── 2D pointer sabers: left hand = cyan, right hand = pink ── */
+  var hand2D = [
+    {
+      side: 0, saber: saber2DL, pointerId: null, active: false, justAssigned: false,
+      x: -0.58, y: 0.68, homeX: -0.58, homeY: 0.68, angle: 0.52,
+      prev: new THREE.Vector3(-0.58, 0.68, -1.7)
+    },
+    {
+      side: 1, saber: saber2DR, pointerId: null, active: false, justAssigned: false,
+      x: 0.58, y: 0.68, homeX: 0.58, homeY: 0.68, angle: -0.52,
+      prev: new THREE.Vector3(0.58, 0.68, -1.7)
+    }
+  ];
+  var pointerHands = {};
   var raycaster = new THREE.Raycaster();
   var planeZ = new THREE.Plane(new THREE.Vector3(0, 0, 1), 1.7);
   var hitPoint = new THREE.Vector3();
-  var prevPointerPos = new THREE.Vector3(0.34, 0.85, -1.7);
-  var saberAngle = -0.5;
 
-  function onPointer(e) {
+  function setHandPointer(hand, e) {
     var nx = (e.clientX / window.innerWidth) * 2 - 1;
     var ny = -(e.clientY / window.innerHeight) * 2 + 1;
     raycaster.setFromCamera({ x: nx, y: ny }, camera);
     if (raycaster.ray.intersectPlane(planeZ, hitPoint)) {
       var maxX = 0.55 + laneScale * 0.85;
-      pointer.x = Math.max(-maxX, Math.min(maxX, hitPoint.x));
-      pointer.y = Math.max(0.25, Math.min(2.6, hitPoint.y));
-      pointer.active = true; pointer.lastMove = performance.now();
+      hand.x = Math.max(-maxX, Math.min(maxX, hitPoint.x));
+      hand.y = Math.max(0.25, Math.min(2.6, hitPoint.y));
+      hand.active = true;
     }
   }
-  container.addEventListener("pointermove", onPointer);
-  container.addEventListener("pointerdown", function (e) { onPointer(e); ensureAudio(); });
+  function assignPointer(e) {
+    var side = e.clientX < window.innerWidth / 2 ? 0 : 1;
+    var existingSide = pointerHands[e.pointerId];
+    if (existingSide !== undefined && existingSide !== side) {
+      if (e.pointerType === "mouse") {
+        // A single mouse switches hands when it crosses the screen center.
+        hand2D[existingSide].pointerId = null;
+        hand2D[existingSide].active = false;
+      } else {
+        // A touch/pen keeps the hand chosen where it first touched down,
+        // so two fingers can swing the cyan and pink sabers at once.
+        side = existingSide;
+      }
+    }
+    var hand = hand2D[side];
+    if (hand.pointerId !== null && hand.pointerId !== e.pointerId) {
+      delete pointerHands[hand.pointerId];
+    }
+    if (hand.pointerId !== e.pointerId) hand.justAssigned = true;
+    pointerHands[e.pointerId] = side;
+    hand.pointerId = e.pointerId;
+    setHandPointer(hand, e);
+  }
+  function releasePointer(e) {
+    var side = pointerHands[e.pointerId];
+    if (side === undefined) return;
+    if (hand2D[side].pointerId === e.pointerId) {
+      hand2D[side].pointerId = null;
+      hand2D[side].active = false;
+    }
+    delete pointerHands[e.pointerId];
+  }
+  container.addEventListener("pointermove", function (e) {
+    if (e.pointerType === "mouse" || pointerHands[e.pointerId] !== undefined) assignPointer(e);
+  });
+  container.addEventListener("pointerdown", function (e) {
+    assignPointer(e);
+    ensureAudio();
+    try { container.setPointerCapture(e.pointerId); } catch (err) { /* optional */ }
+  });
+  container.addEventListener("pointerup", releasePointer);
+  container.addEventListener("pointercancel", releasePointer);
+  container.addEventListener("pointerleave", function (e) {
+    if (e.pointerType === "mouse") releasePointer(e);
+  });
 
   /* ── Buttons / VR ───────────────────────────────── */
   var vrBtn = document.getElementById("vrBtn");
@@ -761,12 +910,14 @@
   });
 
   renderer.xr.addEventListener("sessionstart", function () {
-    saber2D.visible = false;
+    saber2DL.visible = false;
+    saber2DR.visible = false;
     card.classList.add("hidden");
     if (state !== "playing") startGame();
   });
   renderer.xr.addEventListener("sessionend", function () {
-    saber2D.visible = true;
+    saber2DL.visible = true;
+    saber2DR.visible = true;
     if (state !== "playing") card.classList.remove("hidden");
   });
 
@@ -777,6 +928,11 @@
     if (!renderer.xr.isPresenting) {
       laneScale = camera.aspect < 0.8 ? 0.52 : camera.aspect < 1.25 ? 0.78 : 1;
       preview.scale.x = laneScale;
+      hand2D[0].homeX = -(0.36 + laneScale * 0.24);
+      hand2D[1].homeX = 0.36 + laneScale * 0.24;
+      hand2D.forEach(function (hand) {
+        if (!hand.active) hand.prev.set(hand.homeX, hand.homeY, -1.7);
+      });
     }
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
@@ -828,28 +984,41 @@
       });
     }
 
-    /* 2D saber follows pointer, blade angled by swing direction */
+    /* 2D sabers follow their own pointers, blades angled by swing direction */
     if (!presenting) {
-      var target = new THREE.Vector3(pointer.x, pointer.y, -1.7);
-      var move = target.clone().sub(prevPointerPos);
-      if (move.length() > 0.012) {
-        var desired = Math.atan2(move.y, move.x) - Math.PI / 2;
-        var diff = desired - saberAngle;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        saberAngle += diff * Math.min(1, dt * 18);
-      }
-      prevPointerPos.copy(target);
-      saber2D.position.lerp(target, Math.min(1, dt * 22));
-      saber2D.rotation.set(0, 0, saberAngle + Math.PI / 2 - 0.0);
-      // blade points -Z locally; rotate so it lies in screen plane pointing up-ish
-      saber2D.rotation.set(-Math.PI / 2, 0, 0);
-      saber2D.rotateOnWorldAxis(new THREE.Vector3(0, 0, 1), saberAngle + Math.PI);
+      hand2D.forEach(function (hand) {
+        var target = new THREE.Vector3(
+          hand.active ? hand.x : hand.homeX,
+          hand.active ? hand.y : hand.homeY,
+          -1.7
+        );
+        if (hand.justAssigned) {
+          hand.saber.position.copy(target);
+          hand.prev.copy(target);
+          hand.saber.userData.prevTip.set(0, 0, 0);
+          hand.saber.userData.speed = 0;
+          hand.justAssigned = false;
+        }
+        var move = target.clone().sub(hand.prev);
+        if (move.length() > 0.03) {
+          var desired = Math.atan2(move.y, move.x) - Math.PI / 2;
+          var diff = desired - hand.angle;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          hand.angle += diff * Math.min(1, dt * 18);
+        }
+        hand.prev.copy(target);
+        hand.saber.position.lerp(target, Math.min(1, dt * 22));
+        // Blade points -Z locally; rotate it into the screen plane.
+        hand.saber.rotation.set(-Math.PI / 2, 0, 0);
+        hand.saber.rotateOnWorldAxis(new THREE.Vector3(0, 0, 1), hand.angle + Math.PI);
+      });
     }
 
     updateSaberSpeed(saberL, dt);
     updateSaberSpeed(saberR, dt);
-    updateSaberSpeed(saber2D, dt);
+    updateSaberSpeed(saber2DL, dt);
+    updateSaberSpeed(saber2DR, dt);
 
     /* gameplay */
     if (state === "playing") {
@@ -862,8 +1031,9 @@
       }
 
       var sabers = presenting
-        ? [{ saber: saberL, side: 0 }, { saber: saberR, side: 1 }]
-        : [{ saber: saber2D, side: -1 }];   // 2D saber hits both colors
+        ? vrHands.filter(function (hand) { return hand.connected; })
+        : hand2D.filter(function (hand) { return hand.active; })
+            .map(function (hand) { return { saber: hand.saber, side: hand.side }; });
 
       for (var i = activeNotes.length - 1; i >= 0; i--) {
         var note = activeNotes[i];
@@ -877,8 +1047,8 @@
 
         var hit = false;
         if (Math.abs(remain) < 0.3) {
+          var correctSpeed = 0, wrongSide = -1;
           for (var s = 0; s < sabers.length; s++) {
-            if (sabers[s].side !== -1 && sabers[s].side !== note.data.side) continue;
             var seg = saberSegment(sabers[s].saber);
             var d;
             if (presenting) {
@@ -892,8 +1062,18 @@
             var spd = sabers[s].saber.userData.speed;
             var minSpeed = presenting ? 0.55 : 0.3;
             if (d < 0.66 && spd > minSpeed) {
-              hitNote(note, spd); hit = true; break;
+              if (sabers[s].side === note.data.side) {
+                correctSpeed = Math.max(correctSpeed, spd);
+              } else {
+                // Opposite color: the block stays; only same-color hands remove it.
+                wrongSide = sabers[s].side;
+              }
             }
+          }
+          if (correctSpeed > 0) {
+            hitNote(note, correctSpeed); hit = true;
+          } else if (wrongSide !== -1) {
+            wrongHand(note, wrongSide);
           }
         }
         if (hit) { activeNotes.splice(i, 1); continue; }
