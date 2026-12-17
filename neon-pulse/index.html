@@ -361,72 +361,115 @@
   scene.add(saber2DL);
   scene.add(saber2DR);
 
+  /* VR sabers live in the scene and are re-posed every frame from the
+     session's input sources (see syncVrSabers). They are deliberately NOT
+     parented to three.js controller groups or shown/hidden by
+     connected/disconnected events: if one of those events is missed or
+     arrives out of order (e.g. a controller wakes up after entering VR),
+     the saber would stay invisible for the whole session. */
+  saberL.visible = false;
+  saberR.visible = false;
+  scene.add(saberL);
+  scene.add(saberR);
+
   var controllers = [];
   var vrHands = [
-    { saber: saberL, side: 0, connected: false },
-    { saber: saberR, side: 1, connected: false }
+    { saber: saberL, side: 0, connected: false, inputSource: null, missingSince: 0 },
+    { saber: saberR, side: 1, connected: false, inputSource: null, missingSince: 0 }
   ];
-  function attachVrSaber(ctrl, side) {
-    var saber = side === 0 ? saberL : saberR;
-    controllers.forEach(function (other) {
-      if (other !== ctrl && other.userData.saber === saber) {
-        other.userData.saber = null;
-        other.userData.side = null;
-      }
-    });
-    if (ctrl.userData.saber && ctrl.userData.saber !== saber) {
-      ctrl.remove(ctrl.userData.saber);
-      ctrl.userData.saber.visible = false;
-    }
-    if (saber.parent && saber.parent !== ctrl) saber.parent.remove(saber);
-    ctrl.add(saber);
-    ctrl.userData.saber = saber;
-    ctrl.userData.side = side;
-    saber.visible = true;
-    saber.userData.prevTip.set(0, 0, 0);
-    saber.userData.speed = 0;
-    vrHands[side] = { saber: saber, side: side, connected: true };
-  }
+  var missingWarnAt = 0, missingWarnTimer = null;
+
   [0, 1].forEach(function (i) {
     var ctrl = renderer.xr.getController(i);
-    var fallbackSaber = i === 0 ? saberL : saberR;
-    ctrl.add(fallbackSaber);
-    fallbackSaber.visible = false;
-    ctrl.userData.saber = fallbackSaber;
-    ctrl.userData.side = i;
-    ctrl.userData.inputSource = null;
     controllers.push(ctrl);
-    ctrl.addEventListener("connected", function (event) {
-      var handedness = event.data && event.data.handedness;
-      var side = handedness === "right" ? 1 : handedness === "left" ? 0 : i;
-      ctrl.userData.inputSource = event.data || null;
-      attachVrSaber(ctrl, side);
-    });
-    ctrl.addEventListener("disconnected", function () {
-      var side = ctrl.userData.side;
-      if (typeof side === "number" && vrHands[side] && vrHands[side].saber === ctrl.userData.saber) {
-        vrHands[side].connected = false;
-      }
-      if (ctrl.userData.saber) ctrl.userData.saber.visible = false;
-      ctrl.userData.inputSource = null;
-    });
     ctrl.addEventListener("selectstart", function () {
       if (state === "menu" || state === "finished") startGame();
     });
     rig.add(ctrl);
   });
-  function pulseHand(side, intensity, duration) {
-    for (var i = 0; i < controllers.length; i++) {
-      var ctrl = controllers[i];
-      if (ctrl.userData.side !== side || !ctrl.userData.inputSource) continue;
-      var gamepad = ctrl.userData.inputSource.gamepad;
-      try {
-        if (gamepad && gamepad.hapticActuators && gamepad.hapticActuators[0]) {
-          gamepad.hapticActuators[0].pulse(intensity, duration);
+
+  var _camPos = new THREE.Vector3(), _camQuat = new THREE.Quaternion(), _offset = new THREE.Vector3();
+  function syncVrSabers() {
+    var session = renderer.xr.getSession();
+    var frame = renderer.xr.getFrame();
+    var refSpace = renderer.xr.getReferenceSpace();
+    var sources = session && session.inputSources ? session.inputSources : [];
+    for (var side = 0; side < 2; side++) {
+      var hand = vrHands[side];
+      var saber = hand.saber;
+      var wanted = side === 0 ? "left" : "right";
+      var source = null;
+      for (var s = 0; s < sources.length; s++) {
+        if (sources[s].handedness !== wanted) continue;
+        if (sources[s].targetRayMode === "tracked-pointer") { source = sources[s]; break; }
+        if (!source) source = sources[s];
+      }
+      var pose = null;
+      if (source && frame && refSpace) {
+        try { pose = frame.getPose(source.targetRaySpace, refSpace); } catch (e) { pose = null; }
+        if (!pose && source.gripSpace) {
+          try { pose = frame.getPose(source.gripSpace, refSpace); } catch (e) { pose = null; }
         }
-      } catch (e) { /* haptics are optional */ }
-      break;
+      }
+      if (pose) {
+        var p = pose.transform.position, q = pose.transform.orientation;
+        saber.position.set(p.x, p.y, p.z);
+        saber.quaternion.set(q.x, q.y, q.z, q.w);
+        if (!hand.connected) {
+          // Just (re)acquired this hand: don't count the jump as swing speed.
+          saber.userData.prevTip.set(0, 0, 0);
+          saber.userData.speed = 0;
+        }
+        hand.connected = true;
+        hand.inputSource = source;
+        hand.missingSince = 0;
+      } else {
+        /* No tracked pose for this hand yet (controller asleep or still
+           connecting). Park the saber in front of the player's head so
+           both sabers are always visible; it snaps onto the controller
+           as soon as a pose arrives. It cannot hit notes while parked. */
+        camera.getWorldPosition(_camPos);
+        camera.getWorldQuaternion(_camQuat);
+        _offset.set(side === 0 ? -0.38 : 0.38, -0.28, -0.55).applyQuaternion(_camQuat);
+        saber.position.copy(_camPos).add(_offset);
+        saber.quaternion.copy(_camQuat);
+        saber.rotateX(0.42);
+        saber.userData.prevTip.set(0, 0, 0);
+        saber.userData.speed = 0;
+        hand.connected = false;
+        hand.inputSource = source;
+        if (!hand.missingSince) hand.missingSince = performance.now();
+      }
+      saber.visible = true;
     }
+  }
+
+  /* If a hand stays untracked, tell the player in-world which controller
+     to wake up instead of leaving them with a saber that cannot hit. */
+  function warnMissingHands() {
+    var now = performance.now();
+    var missing = [];
+    for (var side = 0; side < 2; side++) {
+      if (!vrHands[side].connected && vrHands[side].missingSince &&
+          now - vrHands[side].missingSince > 1200) missing.push(side);
+    }
+    if (!missing.length || now - missingWarnAt < 7000) return;
+    missingWarnAt = now;
+    var label = missing.length === 2 ? "양손" : (missing[0] === 0 ? "왼손" : "오른손");
+    drawPanel(label + " 세이버 대기 중", label + " 컨트롤러를 움직여 깨워주세요", "잡히면 세이버가 손으로 이동해요");
+    if (missingWarnTimer) clearTimeout(missingWarnTimer);
+    missingWarnTimer = setTimeout(updatePanel, 2600);
+  }
+
+  function pulseHand(side, intensity, duration) {
+    var source = vrHands[side] && vrHands[side].inputSource;
+    if (!source) return;
+    var gamepad = source.gamepad;
+    try {
+      if (gamepad && gamepad.hapticActuators && gamepad.hapticActuators[0]) {
+        gamepad.hapticActuators[0].pulse(intensity, duration);
+      }
+    } catch (e) { /* haptics are optional */ }
   }
 
   var _a = new THREE.Vector3(), _b = new THREE.Vector3(), _p = new THREE.Vector3(), _ab = new THREE.Vector3();
@@ -912,12 +955,26 @@
   renderer.xr.addEventListener("sessionstart", function () {
     saber2DL.visible = false;
     saber2DR.visible = false;
+    saberL.visible = true;
+    saberR.visible = true;
+    vrHands.forEach(function (hand) {
+      hand.connected = false;
+      hand.inputSource = null;
+      hand.missingSince = 0;
+    });
     card.classList.add("hidden");
     if (state !== "playing") startGame();
   });
   renderer.xr.addEventListener("sessionend", function () {
     saber2DL.visible = true;
     saber2DR.visible = true;
+    saberL.visible = false;
+    saberR.visible = false;
+    vrHands.forEach(function (hand) {
+      hand.connected = false;
+      hand.inputSource = null;
+      hand.missingSince = 0;
+    });
     if (state !== "playing") card.classList.remove("hidden");
   });
 
@@ -953,6 +1010,7 @@
     elapsed += dt;
     var presenting = renderer.xr.isPresenting;
     panel.visible = presenting;
+    if (presenting) { syncVrSabers(); warnMissingHands(); }
     var speedMul = reduced ? 0.35 : 1;
 
     /* environment motion */
